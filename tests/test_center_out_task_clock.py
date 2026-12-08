@@ -138,8 +138,9 @@ def test_constant_close_to_real_values_is_not_written_as_nan():
     frames = rng.uniform(-100, 100, size=(3000, 2)).round(2)
     frames[300:900] = 0.0
     source = np.repeat(frames, 17, axis=0)
-    with pytest.raises(ValueError, match="closer than 500"):
-        prepare_position_series("Eye", source, constant_to_nan=True)
+    with pytest.warns(UserWarning, match="closer than 500"):
+        data, text = prepare_position_series("Eye", source, constant_to_nan=True)
+    assert data is source and "The series holds the constant value (0, 0) in 20% of its samples" in text
     # only whole rows count: a sample with one coordinate equal to the constant stays
     source = _tracked_series(constant_frames=[(300, 900)])
     source[100:117] = [70.0, 5.0]
@@ -164,3 +165,10 @@ def test_interface_takes_the_series_to_write_as_nan():
 
     with pytest.raises(ValueError, match="choose from"):
         interface.add_to_nwbfile(mock_NWBFile(), {}, constant_to_nan=["DecodePos"])
+    # all three series are written with NaN unless the call says otherwise
+    import inspect
+
+    from center_out_task.center_out_task_convert_session import session_to_nwb
+
+    assert inspect.signature(interface.add_to_nwbfile).parameters["constant_to_nan"].default is None
+    assert inspect.signature(session_to_nwb).parameters["constant_to_nan"].default is None

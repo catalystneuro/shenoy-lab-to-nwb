@@ -1,4 +1,5 @@
 from pathlib import Path
+import warnings
 from typing import List, Optional, Union
 
 import numpy as np
@@ -150,9 +151,9 @@ def prepare_position_series(name, data, max_target_distance=None, constant_to_na
 
     The description says what the series holds, when it was saved and how its values repeat. With constant_to_nan
     the samples that hold the constant value of the series, in all coordinates, are written as NaN, and the
-    description says so. This is refused when another sample of the series is within MIN_CONSTANT_ISOLATION of the
-    constant value, because the constant could then be a real position. A series without a constant value is
-    written as it is.
+    description says so. When another sample of the series is within MIN_CONSTANT_ISOLATION of the constant value,
+    the constant could be a real position: the series is then written as the source holds it, with a warning, and
+    its description states the constant value. A series without a constant value is also written as it is.
     """
     description = POSITION_DESCRIPTIONS[name] + SAMPLE_NOTE
     if name not in MEASURED_POSITION_SERIES:
@@ -163,13 +164,15 @@ def prepare_position_series(name, data, max_target_distance=None, constant_to_na
         return data, description
     measurement = measure_repeated_values(data)
     in_mm = MEASURED_POSITION_SERIES[name]
-    if constant_to_nan and measurement["constant"] is not None:
-        if measurement["constant_isolation"] < MIN_CONSTANT_ISOLATION:
-            raise ValueError(
-                f"{name}: a sample is {measurement['constant_isolation']:g} from the constant value "
-                f"{measurement['constant'].tolist()}, closer than {MIN_CONSTANT_ISOLATION:g}, so the constant is not "
-                f"written as NaN."
-            )
+    constant_to_nan = bool(constant_to_nan) and measurement["constant"] is not None
+    if constant_to_nan and measurement["constant_isolation"] < MIN_CONSTANT_ISOLATION:
+        warnings.warn(
+            f"{name}: a sample is {measurement['constant_isolation']:g} from the constant value "
+            f"{measurement['constant'].tolist()}, closer than {MIN_CONSTANT_ISOLATION:g}, so the constant is not "
+            f"written as NaN."
+        )
+        constant_to_nan = False
+    if constant_to_nan:
         data = np.array(data, dtype=float)
         data[measurement["constant_rows"]] = np.nan
     description += describe_repeated_values(
@@ -226,11 +229,12 @@ class CenterOutMatDataInterface(BaseDataInterface):
 
     def add_to_nwbfile(self, nwbfile: NWBFile, metadata: dict, constant_to_nan: Optional[List[str]] = None):
         """
-        constant_to_nan names the position series ("Eye", "Hand", "Cursor") whose constant value is written as
-        NaN, see prepare_position_series. By default no series is changed.
+        constant_to_nan names the position series whose constant value is written as NaN, see
+        prepare_position_series. By default these are all three series that have one: "Eye", "Hand" and "Cursor".
+        Pass fewer names, or an empty list, to write the other series as the source holds them.
         """
         assert isinstance(nwbfile, NWBFile), "'nwbfile' should be of type pynwb.NWBFile"
-        constant_to_nan = list(constant_to_nan or [])
+        constant_to_nan = list(MEASURED_POSITION_SERIES) if constant_to_nan is None else list(constant_to_nan)
         unknown = sorted(set(constant_to_nan) - set(MEASURED_POSITION_SERIES))
         if unknown:
             raise ValueError(f"constant_to_nan names {unknown}: choose from {list(MEASURED_POSITION_SERIES)}.")

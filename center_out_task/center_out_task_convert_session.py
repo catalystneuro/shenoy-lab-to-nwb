@@ -33,8 +33,9 @@ def session_to_nwb(
     "cerebus/PMd/2017-01-18_PMd_001.ns3", one file per recording file of the session. When the folder holds
     more than one readable mat file, pass mat_file_path. subject_id replaces the
     subject name saved in the mat file. lfp_notes maps the name of an LFP series, like "PMd_1", to a sentence
-    that is added to its description. constant_to_nan lists the position series ("Eye", "Hand", "Cursor") whose
-    constant value is written as NaN; by default the series are written as the source holds them.
+    that is added to its description. constant_to_nan lists the position series whose constant value is written
+    as NaN. By default these are "Eye", "Hand" and "Cursor"; pass fewer names, or an empty list, to write the
+    other series as the source holds them.
     """
     data_dir_path = Path(data_dir_path)
     output_dir_path = Path(output_dir_path)
@@ -58,7 +59,7 @@ def session_to_nwb(
             )
             conversion_options[datainterface_key] = dict(parent_container="processing/LFP")
     source_data["Mat"] = dict(filename=mat_file_path)
-    if constant_to_nan:
+    if constant_to_nan is not None:
         conversion_options["Mat"] = dict(constant_to_nan=list(constant_to_nan))
 
     converter = CenterOutNWBConverter(source_data=source_data)

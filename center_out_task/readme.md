@@ -59,7 +59,11 @@ the subject name saved in the mat file.
   after or before the neighboring file of its array, and its description says so.
 - Hand, cursor and target positions are in mm. The unit of eye position is not known.
 - The hand, cursor and eye series are saved every millisecond, but their values change less often, and
-  for part of a session they hold one constant value. The description of each series states what the
-  conversion measures in its data: the constant value, the share of the samples that hold it and its
-  longest stretch, and the interval at which the other values change. A statement is left out for a
-  series whose data do not show it.
+  for part of a session the source holds one constant value in them: (0, 0) for the eye, and a position
+  more than a meter from the screen center for the hand and the cursor. The conversion writes NaN in
+  these samples. A sample is written as NaN only when all its coordinates equal the constant value, and
+  only when no other sample of the series is within 500 of that value. `constant_to_nan` of
+  `session_to_nwb` names the series for which this is done; the default is all three.
+- The description of each of these series states what the conversion measures in its data: the share of
+  NaN samples, their longest stretch and the constant value the source holds there, and the interval at
+  which the other values change. A statement is left out for a series whose data do not show it.
