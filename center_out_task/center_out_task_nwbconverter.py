@@ -40,7 +40,7 @@ class CenterOutNWBConverter(NWBConverter):
     def _fit_recording_clocks(self):
         # Trials, behavior and spikes are on the rig's clock. Each array's recording files are on the clock of that
         # array's Cerebus system, which restarts at zero with every file. The rig saved the Cerebus timestamp of
-        # each array for every millisecond of every trial, so each file is placed on the rig's clock with a line
+        # each array for every saved millisecond, so each file is placed on the rig's clock with a line
         # fit through those pairs: the intercept is the file's starting time and the slope corrects its rate.
         mat_extractor = self.data_interface_objects["Mat"].mat_extractor
         self.clock_fits = {}
@@ -96,12 +96,11 @@ class CenterOutNWBConverter(NWBConverter):
                 if fit["measured"]:
                     interface.alignment_description = (
                         "This file's starting time and rate place it on the clock of the trials and spikes. They "
-                        "come from a line fit to the Cerebus timestamps that the rig saved for every millisecond "
-                        "of every trial."
+                        "come from a line fit to the Cerebus timestamps that the rig saved for every millisecond."
                     )
                 else:
                     interface.alignment_description = (
-                        "No trial falls inside this file, so its starting time is not measured: it is placed "
+                        "The rig saved no sample during this file, so its starting time is not measured: it is placed "
                         "directly after or before the neighboring file of this array, with that file's rate."
                     )
                 self.clock_fits[key] = fit

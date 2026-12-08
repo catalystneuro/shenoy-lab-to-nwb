@@ -39,16 +39,22 @@ session_to_nwb(
 ```
 
 This writes `sub-<subject>_ses-<session start>_behavior+ecephys.nwb` to the output folder. Some session
-folders hold more than one mat file. Pass `mat_file_path` to choose one.
+folders hold more than one mat file. Pass `mat_file_path` to choose one. Pass `subject_id` to replace
+the subject name saved in the mat file.
 
 ### Content of the files
 
 - Trials, hand, cursor and eye position, the juice signal and the spike times are on the rig's clock.
   Time zero is the start of the first trial.
+- The rig saved every millisecond, during the trials and between them. The position series, the juice
+  signal and the spike times hold all saved milliseconds. A trial's `start_time` and `stop_time` are the
+  trial itself. Its `post_trial_stop_time` is the time of the last sample saved after the trial and
+  before the next one. The trials' `timeseries` column references each trial's own samples.
 - Units are threshold crossings from the rig's spike rasters, one unit per electrode, with one bin per
   millisecond. They are not sorted. Units 0-95 are the M1 array and units 96-191 are the PMd array.
+  `obs_intervals` are the stretches of consecutive saved milliseconds.
 - Each array was recorded by its own Blackrock Cerebus system. The starting time and rate of each LFP
   series place it on the rig's clock. They come from a line fit to the Cerebus timestamps that the rig
-  saved for every millisecond of every trial. A recording file that holds no trial is placed directly
+  saved for every millisecond. A recording file that holds no saved millisecond is placed directly
   after or before the neighboring file of its array, and its description says so.
 - Hand, cursor and target positions are in mm. The unit of eye position is not known.

@@ -22,14 +22,15 @@ def find_mat_file(data_dir_path: Path):
     return mat_file_paths[0]
 
 
-def session_to_nwb(*, data_dir_path, output_dir_path, mat_file_path=None):
+def session_to_nwb(*, data_dir_path, output_dir_path, mat_file_path=None, subject_id=None):
     """
     Convert one center-out task session.
 
     data_dir_path holds the session's mat file, named like "R_2017-01-18_1.mat", and the 2 kHz recordings of
     each array in a folder named after the array, like "cerebus/M1/2017-01-18_M1_001.ns3" and
     "cerebus/PMd/2017-01-18_PMd_001.ns3", one file per recording file of the session. When the folder holds
-    more than one readable mat file, pass mat_file_path.
+    more than one readable mat file, pass mat_file_path. subject_id replaces the
+    subject name saved in the mat file.
     """
     data_dir_path = Path(data_dir_path)
     output_dir_path = Path(output_dir_path)
@@ -68,6 +69,8 @@ def session_to_nwb(*, data_dir_path, output_dir_path, mat_file_path=None):
         session_start_time = datetime.fromisoformat(session_start_time)
     metadata["NWBFile"]["session_start_time"] = pst.localize(session_start_time.replace(tzinfo=None))
     metadata["NWBFile"]["session_id"] = session_start_time.strftime("%Y%m%dT%H%M%S")
+    if subject_id is not None:
+        metadata["Subject"]["subject_id"] = subject_id
     subject_id = metadata["Subject"]["subject_id"]
     if subject_id in DATES_OF_BIRTH:
         metadata["Subject"]["date_of_birth"] = pst.localize(DATES_OF_BIRTH[subject_id])

@@ -3,7 +3,10 @@ from typing import Union
 
 import numpy as np
 from neuroconv.basedatainterface import BaseDataInterface
+from hdmf.common import DynamicTable
+from neuroconv.utils.checks import calculate_regular_series_rate
 from pynwb import NWBFile, TimeSeries
+from pynwb.base import TimeSeriesReference
 from pynwb.behavior import Position
 from pynwb.misc import Units
 
@@ -55,13 +58,28 @@ class CenterOutMatDataInterface(BaseDataInterface):
 
     def add_to_nwbfile(self, nwbfile: NWBFile, metadata: dict):
         assert isinstance(nwbfile, NWBFile), "'nwbfile' should be of type pynwb.NWBFile"
-        beh_pos = self.mat_extractor.extract_behavioral_position()
-        stim_pos = self.mat_extractor.extract_stimulus()
-        trial_times = self.mat_extractor.get_trial_times()
+        extractor = self.mat_extractor
+        beh_pos = extractor.extract_behavioral_position()
+        stim_pos = extractor.extract_stimulus()
+        # the times of all saved samples of each trial: the trial itself, then the samples saved after it
+        trial_times = extractor.get_trial_times()
         trial_times_all = np.concatenate(trial_times)
-        task_data = self.mat_extractor.extract_task_data()
-        task_times_data = self.mat_extractor.extract_task_times()
-        spike_times = self.mat_extractor.extract_unit_spike_times()
+        trial_lengths, saved_lengths = extractor._trial_lengths, extractor._saved_lengths
+        task_data = extractor.extract_task_data()
+        task_times_data = extractor.extract_task_times()
+        spike_times = extractor.extract_unit_spike_times()
+
+        # The rig normally saved every millisecond from the first trial on, and then one rate describes the times.
+        rate = calculate_regular_series_rate(trial_times_all)
+        if rate is not None:
+            time_kwargs = dict(starting_time=float(trial_times_all[0]), rate=rate)
+        else:
+            time_kwargs = dict(timestamps=trial_times_all)
+        sample_note = (
+            " The series holds every millisecond the rig saved, during the trials and between them. The trials "
+            "table gives each trial's start_time and stop_time, and post_trial_stop_time, the time of the last "
+            "sample saved after the trial and before the next one."
+        )
 
         # add behavior:
         beh_mod = nwbfile.create_processing_module("behavior", "contains monkey movement data")
@@ -69,34 +87,51 @@ class CenterOutMatDataInterface(BaseDataInterface):
         spatial_series_list = []
         # hand, cursor and decoded positions are in mm on the screen; the unit of eye position is not known
         for beh in beh_pos:
-            spatial_series_list.append(position_container.create_spatial_series(**beh, timestamps=trial_times_all))
+            beh = dict(beh, description=beh["description"] + sample_note)
+            spatial_series_list.append(position_container.create_spatial_series(**beh, **time_kwargs))
         beh_mod.add(position_container)
         # add stimulus:
         nwbfile.add_stimulus(
             TimeSeries(
                 name="juice_reward",
                 description="1 for every millisecond in which the rig's juice signal was on, 0 otherwise. The juice "
-                "turns on at the end of a rewarded trial and can stay on after the trial's samples end, so only the "
-                "start of each reward appears here.",
+                "turns on at the end of a rewarded trial and stays on after the trial's stop_time." + sample_note,
                 data=stim_pos,
-                timestamps=trial_times_all,
                 unit="n.a.",
+                **time_kwargs,
             )
         )
         # add trials:
-        for col_details in task_data + task_times_data:
+        columns = task_data + task_times_data
+        columns.append(
+            dict(
+                name="post_trial_stop_time",
+                description="time of the last sample the rig saved after this trial and before the next one. The "
+                "position series, the juice signal and the spike times continue from stop_time to this time. It is "
+                "far from stop_time where the rig kept saving while no trial was running.",
+                data=[times[-1] for times in trial_times],
+            )
+        )
+        for col_details in columns:
             col_det = dict(name=col_details["name"], description=col_details["description"])
             if "index" in col_details:
                 col_det.update(index=col_details["index"])
             nwbfile.add_trial_column(**col_det)
-        for trial_no in range(self.mat_extractor._no_trials):
-            col_details_dict = {i["name"]: i["data"][trial_no] for i in task_data + task_times_data}
+        # Each trial references its own samples in the series: the samples from start_time up to, not including,
+        # the one at stop_time, as in the files published before. The references are built here because pynwb
+        # computes them from rounded times when a series has a rate.
+        sample_offsets = np.concatenate([[0], np.cumsum(saved_lengths)[:-1]])
+        for trial_no in range(extractor._no_trials):
+            col_details_dict = {i["name"]: i["data"][trial_no] for i in columns}
             col_details_dict.update(
                 start_time=trial_times[trial_no][0],
-                stop_time=trial_times[trial_no][-1],
-                timeseries=spatial_series_list,
+                stop_time=trial_times[trial_no][trial_lengths[trial_no] - 1],
+                timeseries=[
+                    TimeSeriesReference(int(sample_offsets[trial_no]), int(trial_lengths[trial_no] - 1), series)
+                    for series in spatial_series_list
+                ],
             )
-            nwbfile.add_trial(**col_details_dict)
+            DynamicTable.add_row(nwbfile.trials, **col_details_dict)
 
         # add units:
         # spikeRaster (units 0-95) is on electrode rows 0-95 (M1) and spikeRaster2 (units 96-191) is on electrode
@@ -105,11 +140,17 @@ class CenterOutMatDataInterface(BaseDataInterface):
         nwbfile.units = Units(
             name="units",
             description="Threshold crossings on each electrode from the rig's spike rasters, not sorted, one unit "
-            "per electrode. The rasters have one bin per millisecond, and spike times were saved for the trials "
-            "only, so obs_intervals are the trials.",
+            "per electrode. The rasters have one bin per millisecond and cover every millisecond the rig saved, "
+            "during the trials and between them. obs_intervals are the stretches of saved milliseconds.",
             resolution=1e-3,
         )
-        obs_intervals = np.array([[times[0], times[-1]] for times in trial_times])
+        # one observation interval per stretch of consecutive saved milliseconds
+        first_times = np.array([times[0] for times in trial_times])
+        last_times = np.array([times[-1] for times in trial_times])
+        breaks = np.where(first_times[1:] - last_times[:-1] > 1.5e-3)[0] + 1
+        obs_intervals = np.column_stack(
+            [first_times[np.concatenate([[0], breaks])], last_times[np.concatenate([breaks - 1, [len(last_times) - 1]])]]
+        )
         for no, unit_sp_times in enumerate(spike_times):
             nwbfile.add_unit(
                 spike_times=unit_sp_times,

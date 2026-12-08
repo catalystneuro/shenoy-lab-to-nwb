@@ -13,7 +13,9 @@ class MatDataExtractor:
     Reads the rig's R struct from a MATLAB v7.3 file.
 
     R has one element per trial. The rig sampled every signal once per millisecond, and each per-millisecond
-    field of a trial has one row per millisecond. Only the first trialLength rows of a trial are used.
+    field of a trial has one row per millisecond. The first trialLength rows of a trial are the trial itself. The
+    rows after them are the samples the rig saved after the trial ended and before the next trial started, so the
+    rows of consecutive trials normally follow each other without a gap. All rows are converted.
     """
 
     def __init__(self, file_name):
@@ -28,6 +30,9 @@ class MatDataExtractor:
         self._trial_lengths = np.array(
             [int(self._trial_field("trialLength", i)[0, 0]) for i in range(self._no_trials)]
         )
+        # number of rows the rig saved for each trial: the trial and the samples after it
+        self._saved_lengths = np.array([self._trial_field("counter", i).shape[0] for i in range(self._no_trials)])
+        assert np.all(self._saved_lengths >= self._trial_lengths), "a trial has fewer saved rows than its trialLength"
         self._trial_times = None
 
     def _trial_field(self, field, trial_no):
@@ -45,13 +50,21 @@ class MatDataExtractor:
         return time
 
     def get_trial_times(self, trial_nos: list = None):
-        """The time of every millisecond of each trial, in seconds from the start of the first trial."""
+        """
+        The time of every saved millisecond of each trial, in seconds from the start of the first trial. The first
+        trialLength times of a trial are the trial itself, the others are the samples saved after it.
+        """
         if self._trial_times is None:
             self._trial_times = []
             for trial_no in range(self._no_trials):
                 time_diff = self._convert_matlab_datenum(trial_no) - self.session_start
                 time_diff_sec = time_diff.days * 86400 + time_diff.seconds + np.round(time_diff.microseconds * 1e-6, 3)
-                self._trial_times.append(time_diff_sec + np.arange(self._trial_lengths[trial_no]) / 1e3)
+                self._trial_times.append(time_diff_sec + np.arange(self._saved_lengths[trial_no]) / 1e3)
+            for trial_no in range(1, self._no_trials):
+                if self._trial_times[trial_no][0] <= self._trial_times[trial_no - 1][-1]:
+                    raise ValueError(
+                        f"The samples saved after trial {trial_no - 1} run past the start of trial {trial_no}."
+                    )
         if trial_nos is None:
             return self._trial_times
         return [self._trial_times[trial_no] for trial_no in trial_nos]
@@ -60,22 +73,31 @@ class MatDataExtractor:
         if element == 0:
             return [self._trial_field(field, i)[0, 0] for i in range(self._no_trials)]
         else:
-            return [
-                self._trial_field(field, i)[: self._trial_lengths[i], :].squeeze() for i in range(self._no_trials)
-            ]
+            arrays = []
+            for i in range(self._no_trials):
+                array = self._trial_field(field, i)[()]
+                if array.shape[0] != self._saved_lengths[i]:
+                    raise ValueError(f"{field} of trial {i} has {array.shape[0]} rows, expected {self._saved_lengths[i]}.")
+                arrays.append(array.squeeze(axis=1) if array.shape[1] == 1 else array)
+            return arrays
 
     def get_trial_ids(self):
         return self._return_array("trialNum")
 
     def _sparse_entries(self, field, trial_no):
-        """Row and millisecond of the nonzero entries of a trial's sparse field, within the trial length."""
+        """Row and millisecond of the nonzero entries of a trial's sparse field."""
         sparse = self._trial_field(field, trial_no)
         if "data" not in sparse:  # MATLAB saves an all-zero sparse matrix without data and ir
             empty = np.array([], dtype=int)
             return empty, empty
         data, rows, column_starts = sparse["data"][()], sparse["ir"][()].astype(int), sparse["jc"][()]
         milliseconds = np.searchsorted(column_starts, np.arange(len(data)), side="right") - 1
-        keep = (data >= 1) & (milliseconds < self._trial_lengths[trial_no])
+        if len(column_starts) - 1 != self._saved_lengths[trial_no]:
+            raise ValueError(
+                f"{field} of trial {trial_no} has {len(column_starts) - 1} columns, expected "
+                f"{self._saved_lengths[trial_no]}."
+            )
+        keep = data >= 1
         return rows[keep], milliseconds[keep]
 
     def extract_unit_spike_times(self):
@@ -159,13 +181,10 @@ class MatDataExtractor:
         return out_dict
 
     def extract_stimulus(self):
-        """
-        1 for every millisecond in which the rig's juice signal was on, 0 otherwise. The juice turns on at the end
-        of a rewarded trial and can stay on after it, so only its start is inside the trial length.
-        """
+        """1 for every millisecond in which the rig's juice signal was on, 0 otherwise."""
         juice = []
         for trial_no in range(self._no_trials):
-            trial_juice = np.zeros(self._trial_lengths[trial_no], dtype="uint8")
+            trial_juice = np.zeros(self._saved_lengths[trial_no], dtype="uint8")
             _, milliseconds = self._sparse_entries("juice", trial_no)
             trial_juice[milliseconds] = 1
             juice.append(trial_juice)
@@ -297,8 +316,9 @@ class MatDataExtractor:
                 data=time_target_on,
             ),
             dict(
-                name="target_acquire_time",
-                description="time when target was acquired by monkey",
+                name="target_acquire_times",
+                description="times when the target was acquired by the monkey; more than one when the target was "
+                "left and acquired again",
                 data=time_target_acquire,
                 index=True,
             ),
