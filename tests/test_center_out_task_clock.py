@@ -103,3 +103,64 @@ def test_trial_columns_built_from_settings_say_so():
         assert "not the time of an event" in text
     assert "does not say whether the trial had a delay" in TRIAL_COLUMN_DESCRIPTIONS["is_delay_task"]
     assert "equals go_cue_time" in TRIAL_COLUMN_DESCRIPTIONS["target_shown_time"]
+
+
+def test_constant_written_as_nan_keeps_everything_else():
+    from center_out_task.centeroutmatdatainterface import describe_repeated_values, prepare_position_series
+
+    source = _tracked_series(constant_frames=[(300, 900)])
+    constant_rows = np.all(source == [70.0, 1258.5], axis=1)
+    unchanged, plain = prepare_position_series("Cursor", source, 120.0)
+    assert unchanged is source and "holds the constant value (70, 1258.5) in 20% of its samples" in plain
+    data, text = prepare_position_series("Cursor", source, 120.0, constant_to_nan=True)
+    # the constant samples, and only they, are NaN in all coordinates; the source array is not touched
+    assert np.all(np.isnan(data[constant_rows])) and np.array_equal(data[~constant_rows], source[~constant_rows])
+    assert not np.isnan(source).any()
+    assert "The series holds the constant value" not in text
+    assert (
+        " 20% of the samples are NaN, for up to 10 s at a time: the source holds the constant value (70, 1258.5) "
+        "there, and the conversion writes NaN in its place. That value is 1260 mm from the screen center in x,y"
+    ) in text
+    # the update interval is the one measured without NaN
+    interval = lambda t: t[t.index("Outside those samples") :]
+    assert interval(text) == interval(plain) and "16 or 17 samples long" in text
+    # a series that already has NaN in place of the constant gives the same update interval
+    assert interval(plain).replace("Outside those samples, the", "The") == describe_repeated_values(data).strip()
+
+
+def test_constant_close_to_real_values_is_not_written_as_nan():
+    import pytest
+
+    from center_out_task.centeroutmatdatainterface import prepare_position_series
+
+    # the constant (0, 0) lies among the real values, which are within 100 of it
+    rng = np.random.default_rng(3)
+    frames = rng.uniform(-100, 100, size=(3000, 2)).round(2)
+    frames[300:900] = 0.0
+    source = np.repeat(frames, 17, axis=0)
+    with pytest.raises(ValueError, match="closer than 500"):
+        prepare_position_series("Eye", source, constant_to_nan=True)
+    # only whole rows count: a sample with one coordinate equal to the constant stays
+    source = _tracked_series(constant_frames=[(300, 900)])
+    source[100:117] = [70.0, 5.0]
+    data, _ = prepare_position_series("Cursor", source, 120.0, constant_to_nan=True)
+    assert np.array_equal(data[100:117], source[100:117])
+    # a series without a constant value is written as it is, and DecodePos is refused
+    plain = _tracked_series()
+    assert prepare_position_series("Hand", plain, 120.0, constant_to_nan=True)[0] is plain
+    with pytest.raises(ValueError):
+        prepare_position_series("DecodePos", np.full((100, 3), np.nan), 120.0, constant_to_nan=True)
+
+
+def test_interface_takes_the_series_to_write_as_nan():
+    import pytest
+
+    from center_out_task.centeroutmatdatainterface import CenterOutMatDataInterface
+
+    interface = CenterOutMatDataInterface.__new__(CenterOutMatDataInterface)
+    schema = interface.get_conversion_options_schema()
+    assert "constant_to_nan" in schema["properties"] and "constant_to_nan" not in schema.get("required", [])
+    from pynwb.testing.mock.file import mock_NWBFile
+
+    with pytest.raises(ValueError, match="choose from"):
+        interface.add_to_nwbfile(mock_NWBFile(), {}, constant_to_nan=["DecodePos"])

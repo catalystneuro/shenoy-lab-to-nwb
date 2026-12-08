@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Union
+from typing import List, Optional, Union
 
 import numpy as np
 from neuroconv.basedatainterface import BaseDataInterface
@@ -27,31 +27,31 @@ MIN_CONSTANT_FRACTION = 1e-4
 MIN_CONSTANT_RATIO = 5
 # the update interval is described when at least this fraction of the runs has one of two neighboring lengths
 MIN_REGULAR_RUN_FRACTION = 0.95
+# a constant value is replaced with NaN only when no other sample of the series is this close to it, in the unit
+# of the series
+MIN_CONSTANT_ISOLATION = 500.0
 
 
-def describe_repeated_values(data, max_target_distance=None):
+def measure_repeated_values(data):
     """
-    Sentences that state how a position series, saved once per millisecond, repeats its values.
+    How a position series, saved once per millisecond, repeats its values.
 
-    Every number in them is measured in the data, and a sentence is left out where the data do not show it.
+    A run is a stretch of consecutive samples with the same value. Samples with NaN are left out. Returns a dict:
 
-    A run is a stretch of consecutive samples with the same value. Two things are measured:
-
-    - The most frequent value of the series. It is described when it fills at least MIN_CONSTANT_FRACTION of the
-      samples and MIN_CONSTANT_RATIO times as many samples as any other value: the value, its share of the samples
-      and its longest run. With max_target_distance, the largest distance in mm of a target from the screen
-      center, the value's own distance from the center in x,y is stated next to it when it is larger.
-    - The lengths of the other runs. When at least MIN_REGULAR_RUN_FRACTION of them have one of two neighboring
-      lengths above one sample, the series changes its value at that interval and not every millisecond, and the
-      interval is stated.
-
-    Samples with NaN are left out of both. Returns an empty string, or the sentences with a leading space.
+    - constant: the most frequent value, when it fills at least MIN_CONSTANT_FRACTION of the samples and
+      MIN_CONSTANT_RATIO times as many samples as any other value, else None. With it come constant_rows (which
+      samples hold it, in all coordinates), constant_fraction (their share of all samples), constant_longest_run
+      (in samples) and constant_isolation (the distance from the constant to the nearest other value).
+    - interval: the lengths of the other runs, when at least MIN_REGULAR_RUN_FRACTION of them have one of two
+      neighboring lengths above one sample, else None: shorter (the shorter of the two lengths), fraction (the
+      share of the runs with these lengths) and mean (their mean length, in samples).
     """
     data = np.asarray(data)
     if data.ndim == 1:
         data = data[:, np.newaxis]
+    measurement = dict(constant=None, interval=None)
     if data.shape[0] < 2:
-        return ""
+        return measurement
     both_nan = np.isnan(data[1:]) & np.isnan(data[:-1])
     changed = np.any((data[1:] != data[:-1]) & ~both_nan, axis=1)
     starts = np.concatenate([[0], np.flatnonzero(changed) + 1])
@@ -60,9 +60,8 @@ def describe_repeated_values(data, max_target_distance=None):
     valid = ~np.any(np.isnan(values), axis=1)
     values, lengths = values[valid], lengths[valid]
     if len(lengths) == 0:
-        return ""
+        return measurement
 
-    description = ""
     distinct, inverse = np.unique(values, axis=0, return_inverse=True)
     inverse = np.ravel(inverse)
     samples_per_value = np.bincount(inverse, weights=lengths)
@@ -74,18 +73,17 @@ def describe_repeated_values(data, max_target_distance=None):
     )
     if has_constant:
         constant = distinct[most_frequent]
-        constant_runs = lengths[inverse == most_frequent]
-        lengths = lengths[inverse != most_frequent]
-        description += (
-            f" The series holds the constant value ({', '.join(f'{x:g}' for x in constant)}) in "
-            f"{100 * fraction:.3g}% of its samples, for up to {constant_runs.max() / 1e3:.4g} s at a time."
+        other_values = np.delete(distinct, most_frequent, axis=0)
+        measurement.update(
+            constant=constant,
+            constant_rows=np.all(data == constant, axis=1),
+            constant_fraction=float(fraction),
+            constant_longest_run=int(lengths[inverse == most_frequent].max()),
+            constant_isolation=(
+                float(np.linalg.norm(other_values - constant, axis=1).min()) if len(other_values) > 0 else np.inf
+            ),
         )
-        distance = float(np.linalg.norm(constant[:2]))
-        if max_target_distance is not None and distance > max_target_distance:
-            description += (
-                f" This value is {distance:.0f} mm from the screen center in x,y, and the farthest target of this "
-                f"session is {max_target_distance:.0f} mm from the center."
-            )
+        lengths = lengths[inverse != most_frequent]
 
     if len(lengths) > 0:
         counts = np.bincount(lengths)
@@ -93,24 +91,96 @@ def describe_repeated_values(data, max_target_distance=None):
         shorter = int(np.argmax(pair_counts))
         regular = (lengths == shorter) | (lengths == shorter + 1)
         if shorter >= 2 and np.mean(regular) >= MIN_REGULAR_RUN_FRACTION:
-            interval = float(np.mean(lengths[regular]))
-            percent = np.floor(1000 * np.mean(regular)) / 10
-            description += (
-                f" {'Outside those samples, the' if has_constant else 'The'} value changes less often than once "
-                f"per millisecond: {percent:.1f}% of the runs of consecutive samples with the same value are "
-                f"{shorter} or {shorter + 1} samples long ({interval:.1f} ms on average), so the series has a new "
-                f"value about {1e3 / interval:.0f} times per second."
+            measurement["interval"] = dict(
+                shorter=shorter, fraction=float(np.mean(regular)), mean=float(np.mean(lengths[regular]))
             )
+    return measurement
+
+
+def describe_repeated_values(data, max_target_distance=None, constant_to_nan=False, measurement=None):
+    """
+    Sentences that state how a position series, saved once per millisecond, repeats its values.
+
+    Every number in them is measured in the data (see measure_repeated_values), and a sentence is left out where
+    the data do not show it. With max_target_distance, the largest distance in mm of a target from the screen
+    center, the distance of the constant value from the center in x,y is stated next to it when it is larger.
+    With constant_to_nan the sentences are those of a series written with NaN in place of the constant value;
+    data is still the series as the source holds it. Returns an empty string, or the sentences with a leading
+    space.
+    """
+    if measurement is None:
+        measurement = measure_repeated_values(data)
+    description = ""
+    constant = measurement["constant"]
+    if constant is not None:
+        value = ", ".join(f"{x:g}" for x in constant)
+        percent = f"{100 * measurement['constant_fraction']:.3g}"
+        longest = f"{measurement['constant_longest_run'] / 1e3:.4g}"
+        if constant_to_nan:
+            description += (
+                f" {percent}% of the samples are NaN, for up to {longest} s at a time: the source holds the "
+                f"constant value ({value}) there, and the conversion writes NaN in its place."
+            )
+        else:
+            description += (
+                f" The series holds the constant value ({value}) in {percent}% of its samples, for up to "
+                f"{longest} s at a time."
+            )
+        distance = float(np.linalg.norm(constant[:2]))
+        if max_target_distance is not None and distance > max_target_distance:
+            description += (
+                f" {'That' if constant_to_nan else 'This'} value is {distance:.0f} mm from the screen center in "
+                f"x,y, and the farthest target of this session is {max_target_distance:.0f} mm from the center."
+            )
+    interval = measurement["interval"]
+    if interval is not None:
+        percent = np.floor(1000 * interval["fraction"]) / 10
+        description += (
+            f" {'Outside those samples, the' if constant is not None else 'The'} value changes less often than once "
+            f"per millisecond: {percent:.1f}% of the runs of consecutive samples with the same value are "
+            f"{interval['shorter']} or {interval['shorter'] + 1} samples long ({interval['mean']:.1f} ms on average), "
+            f"so the series has a new value about {1e3 / interval['mean']:.0f} times per second."
+        )
     return description
 
 
-def position_description(name, data, max_target_distance=None):
-    """The description of one position series: what it holds, when it was saved and how its values repeat."""
+def prepare_position_series(name, data, max_target_distance=None, constant_to_nan=False):
+    """
+    The data and the description of one position series as they are written to the file.
+
+    The description says what the series holds, when it was saved and how its values repeat. With constant_to_nan
+    the samples that hold the constant value of the series, in all coordinates, are written as NaN, and the
+    description says so. This is refused when another sample of the series is within MIN_CONSTANT_ISOLATION of the
+    constant value, because the constant could then be a real position. A series without a constant value is
+    written as it is.
+    """
     description = POSITION_DESCRIPTIONS[name] + SAMPLE_NOTE
-    if name in MEASURED_POSITION_SERIES:
-        in_mm = MEASURED_POSITION_SERIES[name]
-        description += describe_repeated_values(data, max_target_distance if in_mm else None)
-    return description
+    if name not in MEASURED_POSITION_SERIES:
+        if constant_to_nan:
+            raise ValueError(
+                f"{name} has no constant value to write as NaN: choose from {list(MEASURED_POSITION_SERIES)}."
+            )
+        return data, description
+    measurement = measure_repeated_values(data)
+    in_mm = MEASURED_POSITION_SERIES[name]
+    if constant_to_nan and measurement["constant"] is not None:
+        if measurement["constant_isolation"] < MIN_CONSTANT_ISOLATION:
+            raise ValueError(
+                f"{name}: a sample is {measurement['constant_isolation']:g} from the constant value "
+                f"{measurement['constant'].tolist()}, closer than {MIN_CONSTANT_ISOLATION:g}, so the constant is not "
+                f"written as NaN."
+            )
+        data = np.array(data, dtype=float)
+        data[measurement["constant_rows"]] = np.nan
+    description += describe_repeated_values(
+        data, max_target_distance if in_mm else None, constant_to_nan=constant_to_nan, measurement=measurement
+    )
+    return data, description
+
+
+def position_description(name, data, max_target_distance=None, constant_to_nan=False):
+    """The description of one position series: what it holds, when it was saved and how its values repeat."""
+    return prepare_position_series(name, data, max_target_distance, constant_to_nan)[1]
 
 
 class CenterOutMatDataInterface(BaseDataInterface):
@@ -154,8 +224,16 @@ class CenterOutMatDataInterface(BaseDataInterface):
         description += f" Number of target positions at each distance from the center: {ring_text}."
         return description
 
-    def add_to_nwbfile(self, nwbfile: NWBFile, metadata: dict):
+    def add_to_nwbfile(self, nwbfile: NWBFile, metadata: dict, constant_to_nan: Optional[List[str]] = None):
+        """
+        constant_to_nan names the position series ("Eye", "Hand", "Cursor") whose constant value is written as
+        NaN, see prepare_position_series. By default no series is changed.
+        """
         assert isinstance(nwbfile, NWBFile), "'nwbfile' should be of type pynwb.NWBFile"
+        constant_to_nan = list(constant_to_nan or [])
+        unknown = sorted(set(constant_to_nan) - set(MEASURED_POSITION_SERIES))
+        if unknown:
+            raise ValueError(f"constant_to_nan names {unknown}: choose from {list(MEASURED_POSITION_SERIES)}.")
         extractor = self.mat_extractor
         beh_pos = extractor.extract_behavioral_position()
         stim_pos = extractor.extract_stimulus()
@@ -183,7 +261,10 @@ class CenterOutMatDataInterface(BaseDataInterface):
         spatial_series_list = []
         # hand, cursor and decoded positions are in mm on the screen; the unit of eye position is not known
         for beh in beh_pos:
-            beh = dict(beh, description=position_description(beh["name"], beh["data"], max_target_distance))
+            data, description = prepare_position_series(
+                beh["name"], beh["data"], max_target_distance, constant_to_nan=beh["name"] in constant_to_nan
+            )
+            beh = dict(beh, data=data, description=description)
             spatial_series_list.append(position_container.create_spatial_series(**beh, **time_kwargs))
         beh_mod.add(position_container)
         # add stimulus:
