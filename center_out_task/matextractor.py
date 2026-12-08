@@ -16,6 +16,24 @@ POSITION_DESCRIPTIONS = dict(
     DecodePos="x,y,z position from the rig's online neural decoder, in mm. NaN when the decoder was off.",
 )
 
+# trials columns whose description says how the column is built from the rig's fields
+TRIAL_COLUMN_DESCRIPTIONS = dict(
+    is_delay_task="the rig's isDelayTask setting, saved with the settings of each trial. It is a setting of the task "
+    "and does not say whether the trial had a delay: it is also true in trials without a delay period, where "
+    "target_shown_time equals go_cue_time.",
+    reach_time="the trial's start_time plus the rig's timeReach setting, in seconds. timeReach is one of the "
+    "durations saved with the settings of each trial (in ms in the source). This is not the time of an event in "
+    "the trial.",
+    target_hold_time="the trial's start_time plus the rig's timeTargetHold setting, in seconds. timeTargetHold is "
+    "the duration for which the target has to be held, saved with the settings of each trial (in ms in the "
+    "source). This is not the time of an event in the trial; target_held_time is.",
+    fail_time="the trial's start_time plus the rig's timeFail setting, in seconds. timeFail is one of the durations "
+    "saved with the settings of each trial (in ms in the source). This is not the time of an event in the trial.",
+    target_shown_time="time when the target was shown ahead of the go cue: go_cue_time minus the rig's delayTime of "
+    "the trial. In trials for which the rig saved no delayTime, such as the trials to the center target, it equals "
+    "go_cue_time.",
+)
+
 
 class MatDataExtractor:
     """
@@ -238,12 +256,12 @@ class MatDataExtractor:
             ),
             dict(
                 name="is_delay_task",
-                description="the rig's isDelayTask flag for the trial",
+                description=TRIAL_COLUMN_DESCRIPTIONS["is_delay_task"],
                 data=[bool(trlparams["isDelayTask"][0, 0]) for no, trlparams in enumerate(trial_params)],
             ),
             dict(
                 name="reach_time",
-                description="max time to reach the target",
+                description=TRIAL_COLUMN_DESCRIPTIONS["reach_time"],
                 data=[
                     trial_times[no][0] + trlparams["timeReach"][0, 0] * 1e-3
                     for no, trlparams in enumerate(trial_params)
@@ -251,7 +269,7 @@ class MatDataExtractor:
             ),
             dict(
                 name="target_hold_time",
-                description="min time required to have successfully acquired the target",
+                description=TRIAL_COLUMN_DESCRIPTIONS["target_hold_time"],
                 data=[
                     trial_times[no][0] + trlparams["timeTargetHold"][0, 0] * 1e-3
                     for no, trlparams in enumerate(trial_params)
@@ -259,7 +277,7 @@ class MatDataExtractor:
             ),
             dict(
                 name="fail_time",
-                description="time limit to target reach failure",
+                description=TRIAL_COLUMN_DESCRIPTIONS["fail_time"],
                 data=[
                     trial_times[no][0] + trlparams["timeFail"][0, 0] * 1e-3
                     for no, trlparams in enumerate(trial_params)
@@ -337,7 +355,7 @@ class MatDataExtractor:
             ),
             dict(
                 name="target_shown_time",
-                description="time when target was shown but before the go cue was given",
+                description=TRIAL_COLUMN_DESCRIPTIONS["target_shown_time"],
                 data=time_target_shown,
             ),
         ]

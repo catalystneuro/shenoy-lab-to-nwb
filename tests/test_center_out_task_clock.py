@@ -92,3 +92,14 @@ def test_position_descriptions_end_their_sentences():
     # the decoded position is not measured
     data = np.full((100, 3), np.nan)
     assert position_description("DecodePos", data, 120.0) == POSITION_DESCRIPTIONS["DecodePos"] + SAMPLE_NOTE
+
+
+def test_trial_columns_built_from_settings_say_so():
+    from center_out_task.matextractor import TRIAL_COLUMN_DESCRIPTIONS
+
+    for column, setting in (("reach_time", "timeReach"), ("target_hold_time", "timeTargetHold"), ("fail_time", "timeFail")):
+        text = TRIAL_COLUMN_DESCRIPTIONS[column]
+        assert text.startswith(f"the trial's start_time plus the rig's {setting} setting, in seconds.")
+        assert "not the time of an event" in text
+    assert "does not say whether the trial had a delay" in TRIAL_COLUMN_DESCRIPTIONS["is_delay_task"]
+    assert "equals go_cue_time" in TRIAL_COLUMN_DESCRIPTIONS["target_shown_time"]
