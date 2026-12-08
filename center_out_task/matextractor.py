@@ -199,6 +199,22 @@ class MatDataExtractor:
                 data=[trlparams["versionID"][0, 0] for no, trlparams in enumerate(trial_params)],
             ),
             dict(
+                name="save_tag",
+                description="the rig's saveTag number. Trials with the same number are consecutive, so it marks "
+                "the blocks of trials of a session.",
+                data=[trlparams["saveTag"][0, 0] for no, trlparams in enumerate(trial_params)],
+            ),
+            dict(
+                name="decode_on",
+                description="the rig's decodeOn flag: whether the rig's online neural decoder was on in the trial",
+                data=[bool(trlparams["decodeOn"][0, 0]) for no, trlparams in enumerate(trial_params)],
+            ),
+            dict(
+                name="is_delay_task",
+                description="the rig's isDelayTask flag for the trial",
+                data=[bool(trlparams["isDelayTask"][0, 0]) for no, trlparams in enumerate(trial_params)],
+            ),
+            dict(
                 name="reach_time",
                 description="max time to reach the target",
                 data=[
