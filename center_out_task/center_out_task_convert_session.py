@@ -22,7 +22,7 @@ def find_mat_file(data_dir_path: Path):
     return mat_file_paths[0]
 
 
-def session_to_nwb(*, data_dir_path, output_dir_path, mat_file_path=None, subject_id=None):
+def session_to_nwb(*, data_dir_path, output_dir_path, mat_file_path=None, subject_id=None, lfp_notes=None):
     """
     Convert one center-out task session.
 
@@ -30,7 +30,8 @@ def session_to_nwb(*, data_dir_path, output_dir_path, mat_file_path=None, subjec
     each array in a folder named after the array, like "cerebus/M1/2017-01-18_M1_001.ns3" and
     "cerebus/PMd/2017-01-18_PMd_001.ns3", one file per recording file of the session. When the folder holds
     more than one readable mat file, pass mat_file_path. subject_id replaces the
-    subject name saved in the mat file.
+    subject name saved in the mat file. lfp_notes maps the name of an LFP series, like "PMd_1", to a sentence
+    that is added to its description.
     """
     data_dir_path = Path(data_dir_path)
     output_dir_path = Path(output_dir_path)
@@ -57,6 +58,19 @@ def session_to_nwb(*, data_dir_path, output_dir_path, mat_file_path=None, subjec
 
     converter = CenterOutNWBConverter(source_data=source_data)
     metadata = converter.get_metadata(use_new_metadata_format=False)
+
+    for series_name, note in (lfp_notes or {}).items():
+        es_metadata = metadata["Ecephys"][f"ElectricalSeries{series_name}"]
+        es_metadata["description"] = f"{es_metadata['description']} {note}"
+    if converter.stretches_without_recording:
+        stretches = "; ".join(
+            f"array {stretch['array']} from {stretch['start']:.3f} s to {stretch['stop']:.3f} s"
+            for stretch in converter.stretches_without_recording
+        )
+        metadata["NWBFile"]["notes"] = (
+            f"The session folder has no 2 kHz recording file for part of the session, so there is no LFP for "
+            f"{stretches}. The Cerebus systems recorded that part in another format."
+        )
 
     editable_metadata_path = Path(__file__).parent / "center_out_task_metadata.yaml"
     editable_metadata = load_dict_from_file(editable_metadata_path)

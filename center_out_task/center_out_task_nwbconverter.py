@@ -44,6 +44,7 @@ class CenterOutNWBConverter(NWBConverter):
         # fit through those pairs: the intercept is the file's starting time and the slope corrects its rate.
         mat_extractor = self.data_interface_objects["Mat"].mat_extractor
         self.clock_fits = {}
+        self.stretches_without_recording = []
         for array_name, array in ARRAYS.items():
             keys = sorted(
                 (key for key in self.data_interface_objects if key.startswith(f"{array_name}_")),
@@ -55,29 +56,41 @@ class CenterOutNWBConverter(NWBConverter):
             original_timestamps = [interface.get_timestamps().copy() for interface in interfaces]
             clock_runs = mat_extractor.extract_cerebus_clock(array_no=array["group"])
 
-            # match each run of the Cerebus clock to the next recording file long enough to hold it
+            # Match each run of the Cerebus clock to a recording file. A run that ends because the next file
+            # started lasts as long as its file. The last run only has to fit inside its file. A run without a
+            # matching file was recorded in another format, and that stretch of the session has no 2 kHz data.
+            durations = [
+                timestamps[-1] + 1 / interface.recording_extractor.get_sampling_frequency()
+                for timestamps, interface in zip(original_timestamps, interfaces)
+            ]
             fits = [None] * len(keys)
             file_index = 0
-            for cerebus_seconds, trial_seconds in clock_runs:
-                while file_index < len(keys) and cerebus_seconds.max() > original_timestamps[file_index][-1] + 1.0:
-                    file_index += 1
-                if file_index == len(keys):
-                    raise ValueError(
-                        f"The rig's Cerebus timestamps for array {array_name} restart {len(clock_runs)} times and do "
-                        f"not fit its {len(keys)} recording files."
+            for run_index, (cerebus_seconds, trial_seconds) in enumerate(clock_runs):
+                run_end = cerebus_seconds.max()
+                if run_index < len(clock_runs) - 1:
+                    candidates = [i for i in range(file_index, len(keys)) if abs(durations[i] - run_end) < 2.0]
+                else:
+                    candidates = [i for i in range(file_index, len(keys)) if durations[i] > run_end - 1.0]
+                if len(candidates) == 0:
+                    self.stretches_without_recording.append(
+                        dict(array=array_name, start=float(trial_seconds.min()), stop=float(trial_seconds.max()))
                     )
+                    continue
                 slope, intercept = fit_clock(cerebus_seconds, trial_seconds)
-                fits[file_index] = dict(slope=slope, intercept=intercept, measured=True)
-                file_index += 1
+                fits[candidates[0]] = dict(slope=slope, intercept=intercept, measured=True)
+                file_index = candidates[0] + 1
             if all(fit is None for fit in fits):
-                raise ValueError(f"No trials fall inside the recording files of array {array_name}.")
+                raise ValueError(
+                    f"None of the {len(clock_runs)} runs of the rig's Cerebus timestamps for array {array_name} "
+                    f"matches one of its {len(keys)} recording files."
+                )
 
             # a file without trials is placed where its neighbor ends or starts, with the neighbor's rate
             for index in range(len(keys)):
                 if fits[index] is None and index > 0 and fits[index - 1] is not None:
                     previous = fits[index - 1]
                     previous_end = previous["intercept"] + previous["slope"] * (
-                        original_timestamps[index - 1][-1] + 1 / interfaces[index - 1].recording_extractor.get_sampling_frequency()
+                        durations[index - 1]
                     )
                     slope = previous["slope"]
                     fits[index] = dict(
@@ -88,8 +101,7 @@ class CenterOutNWBConverter(NWBConverter):
                     following = fits[index + 1]
                     following_start = following["intercept"] + following["slope"] * original_timestamps[index + 1][0]
                     slope = following["slope"]
-                    end = original_timestamps[index][-1] + 1 / interfaces[index].recording_extractor.get_sampling_frequency()
-                    fits[index] = dict(slope=slope, intercept=following_start - slope * end, measured=False)
+                    fits[index] = dict(slope=slope, intercept=following_start - slope * durations[index], measured=False)
 
             for key, interface, timestamps, fit in zip(keys, interfaces, original_timestamps, fits):
                 fit["aligned_timestamps"] = fit["intercept"] + fit["slope"] * timestamps
