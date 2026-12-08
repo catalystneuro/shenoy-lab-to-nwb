@@ -202,7 +202,7 @@ class MatDataExtractor:
                 name="save_tag",
                 description="the rig's saveTag number. Trials with the same number are consecutive, so it marks "
                 "the blocks of trials of a session.",
-                data=[trlparams["saveTag"][0, 0] for no, trlparams in enumerate(trial_params)],
+                data=[int(trlparams["saveTag"][0, 0]) for no, trlparams in enumerate(trial_params)],
             ),
             dict(
                 name="decode_on",
