@@ -10,9 +10,107 @@ from pynwb.base import TimeSeriesReference
 from pynwb.behavior import Position
 from pynwb.misc import Units
 
-from .matextractor import MatDataExtractor
+from .matextractor import POSITION_DESCRIPTIONS, MatDataExtractor
 
 PathType = Union[str, Path]
+
+SAMPLE_NOTE = (
+    " The series holds every millisecond the rig saved, during the trials and between them. The trials "
+    "table gives each trial's start_time and stop_time, and post_trial_stop_time, the time of the last "
+    "sample saved after the trial and before the next one."
+)
+# the series whose repeated values are measured and described, and whether they are in mm from the screen center
+MEASURED_POSITION_SERIES = dict(Hand=True, Cursor=True, Eye=False)
+# a constant value is described when it fills at least this fraction of a series and this many times as many
+# samples as any other value
+MIN_CONSTANT_FRACTION = 1e-4
+MIN_CONSTANT_RATIO = 5
+# the update interval is described when at least this fraction of the runs has one of two neighboring lengths
+MIN_REGULAR_RUN_FRACTION = 0.95
+
+
+def describe_repeated_values(data, max_target_distance=None):
+    """
+    Sentences that state how a position series, saved once per millisecond, repeats its values.
+
+    Every number in them is measured in the data, and a sentence is left out where the data do not show it.
+
+    A run is a stretch of consecutive samples with the same value. Two things are measured:
+
+    - The most frequent value of the series. It is described when it fills at least MIN_CONSTANT_FRACTION of the
+      samples and MIN_CONSTANT_RATIO times as many samples as any other value: the value, its share of the samples
+      and its longest run. With max_target_distance, the largest distance in mm of a target from the screen
+      center, the value's own distance from the center in x,y is stated next to it when it is larger.
+    - The lengths of the other runs. When at least MIN_REGULAR_RUN_FRACTION of them have one of two neighboring
+      lengths above one sample, the series changes its value at that interval and not every millisecond, and the
+      interval is stated.
+
+    Samples with NaN are left out of both. Returns an empty string, or the sentences with a leading space.
+    """
+    data = np.asarray(data)
+    if data.ndim == 1:
+        data = data[:, np.newaxis]
+    if data.shape[0] < 2:
+        return ""
+    both_nan = np.isnan(data[1:]) & np.isnan(data[:-1])
+    changed = np.any((data[1:] != data[:-1]) & ~both_nan, axis=1)
+    starts = np.concatenate([[0], np.flatnonzero(changed) + 1])
+    lengths = np.diff(np.concatenate([starts, [data.shape[0]]]))
+    values = data[starts] + 0.0  # -0.0 counts as 0.0
+    valid = ~np.any(np.isnan(values), axis=1)
+    values, lengths = values[valid], lengths[valid]
+    if len(lengths) == 0:
+        return ""
+
+    description = ""
+    distinct, inverse = np.unique(values, axis=0, return_inverse=True)
+    inverse = np.ravel(inverse)
+    samples_per_value = np.bincount(inverse, weights=lengths)
+    most_frequent = int(np.argmax(samples_per_value))
+    fraction = samples_per_value[most_frequent] / data.shape[0]
+    others = np.delete(samples_per_value, most_frequent)
+    has_constant = fraction >= MIN_CONSTANT_FRACTION and (
+        len(others) == 0 or samples_per_value[most_frequent] >= MIN_CONSTANT_RATIO * others.max()
+    )
+    if has_constant:
+        constant = distinct[most_frequent]
+        constant_runs = lengths[inverse == most_frequent]
+        lengths = lengths[inverse != most_frequent]
+        description += (
+            f" The series holds the constant value ({', '.join(f'{x:g}' for x in constant)}) in "
+            f"{100 * fraction:.3g}% of its samples, for up to {constant_runs.max() / 1e3:.4g} s at a time."
+        )
+        distance = float(np.linalg.norm(constant[:2]))
+        if max_target_distance is not None and distance > max_target_distance:
+            description += (
+                f" This value is {distance:.0f} mm from the screen center in x,y, and the farthest target of this "
+                f"session is {max_target_distance:.0f} mm from the center."
+            )
+
+    if len(lengths) > 0:
+        counts = np.bincount(lengths)
+        pair_counts = counts[:-1] + counts[1:] if len(counts) > 1 else counts
+        shorter = int(np.argmax(pair_counts))
+        regular = (lengths == shorter) | (lengths == shorter + 1)
+        if shorter >= 2 and np.mean(regular) >= MIN_REGULAR_RUN_FRACTION:
+            interval = float(np.mean(lengths[regular]))
+            percent = np.floor(1000 * np.mean(regular)) / 10
+            description += (
+                f" {'Outside those samples, the' if has_constant else 'The'} value changes less often than once "
+                f"per millisecond: {percent:.1f}% of the runs of consecutive samples with the same value are "
+                f"{shorter} or {shorter + 1} samples long ({interval:.1f} ms on average), so the series has a new "
+                f"value about {1e3 / interval:.0f} times per second."
+            )
+    return description
+
+
+def position_description(name, data, max_target_distance=None):
+    """The description of one position series: what it holds, when it was saved and how its values repeat."""
+    description = POSITION_DESCRIPTIONS[name] + SAMPLE_NOTE
+    if name in MEASURED_POSITION_SERIES:
+        in_mm = MEASURED_POSITION_SERIES[name]
+        description += describe_repeated_values(data, max_target_distance if in_mm else None)
+    return description
 
 
 class CenterOutMatDataInterface(BaseDataInterface):
@@ -75,11 +173,9 @@ class CenterOutMatDataInterface(BaseDataInterface):
             time_kwargs = dict(starting_time=float(trial_times_all[0]), rate=rate)
         else:
             time_kwargs = dict(timestamps=trial_times_all)
-        sample_note = (
-            " The series holds every millisecond the rig saved, during the trials and between them. The trials "
-            "table gives each trial's start_time and stop_time, and post_trial_stop_time, the time of the last "
-            "sample saved after the trial and before the next one."
-        )
+        # the tracker values repeat between updates and hold one constant value for long stretches; the
+        # descriptions state what the data of this session show
+        max_target_distance = float(np.linalg.norm(extractor.extract_target_positions(), axis=1).max())
 
         # add behavior:
         beh_mod = nwbfile.create_processing_module("behavior", "contains monkey movement data")
@@ -87,7 +183,7 @@ class CenterOutMatDataInterface(BaseDataInterface):
         spatial_series_list = []
         # hand, cursor and decoded positions are in mm on the screen; the unit of eye position is not known
         for beh in beh_pos:
-            beh = dict(beh, description=beh["description"] + sample_note)
+            beh = dict(beh, description=position_description(beh["name"], beh["data"], max_target_distance))
             spatial_series_list.append(position_container.create_spatial_series(**beh, **time_kwargs))
         beh_mod.add(position_container)
         # add stimulus:
@@ -95,7 +191,7 @@ class CenterOutMatDataInterface(BaseDataInterface):
             TimeSeries(
                 name="juice_reward",
                 description="1 for every millisecond in which the rig's juice signal was on, 0 otherwise. The juice "
-                "turns on at the end of a rewarded trial and stays on after the trial's stop_time." + sample_note,
+                "turns on at the end of a rewarded trial and stays on after the trial's stop_time." + SAMPLE_NOTE,
                 data=stim_pos,
                 unit="n.a.",
                 **time_kwargs,

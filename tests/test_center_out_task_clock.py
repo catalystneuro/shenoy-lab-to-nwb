@@ -47,3 +47,48 @@ def test_saved_samples_running_into_the_next_trial_are_refused():
     extractor = _extractor(trial_lengths=[1000, 500], saved_lengths=[1039, 539], trial_starts=[0.0, 1.0])
     with pytest.raises(ValueError):
         extractor.get_trial_times()
+
+
+def _tracked_series(n_frames=3000, constant_frames=()):
+    """A 2-column series saved every millisecond from a tracker with a new value every 16 or 17 ms."""
+    rng = np.random.default_rng(1)
+    frames = rng.uniform(-100, 100, size=(n_frames, 2)).round(2)
+    for start, stop in constant_frames:
+        frames[start:stop] = [70.0, 1258.5]
+    held = np.where(np.arange(n_frames) % 3 == 0, 16, 17)
+    return np.repeat(frames, held, axis=0)
+
+
+def test_repeated_values_are_described_from_the_data():
+    from center_out_task.centeroutmatdatainterface import describe_repeated_values
+
+    data = _tracked_series(constant_frames=[(300, 900)])
+    text = describe_repeated_values(data, max_target_distance=120.0)
+    assert "holds the constant value (70, 1258.5) in 20% of its samples, for up to 10 s at a time." in text
+    assert "This value is 1260 mm from the screen center in x,y, and the farthest target of this session is 120 mm" in text
+    assert "Outside those samples, the value changes less often than once per millisecond: 100.0% of the runs" in text
+    assert "are 16 or 17 samples long (16.7 ms on average), so the series has a new value about 60 times per second." in text
+    # without a target distance, as for the eye, the value is not compared with the targets
+    assert "screen center" not in describe_repeated_values(data)
+
+
+def test_statements_the_data_do_not_show_are_left_out():
+    from center_out_task.centeroutmatdatainterface import describe_repeated_values
+
+    # no constant value: only the update interval is stated
+    text = describe_repeated_values(_tracked_series(), max_target_distance=120.0)
+    assert "constant value" not in text and text.startswith(" The value changes less often")
+    # a series with a new value every millisecond, and one that is all NaN, get no sentence
+    rng = np.random.default_rng(2)
+    assert describe_repeated_values(rng.uniform(size=(5000, 3))) == ""
+    assert describe_repeated_values(np.full((5000, 3), np.nan)) == ""
+
+
+def test_position_descriptions_end_their_sentences():
+    from center_out_task.centeroutmatdatainterface import SAMPLE_NOTE, position_description
+    from center_out_task.matextractor import POSITION_DESCRIPTIONS
+
+    assert all(text.endswith(".") for text in POSITION_DESCRIPTIONS.values())
+    # the decoded position is not measured
+    data = np.full((100, 3), np.nan)
+    assert position_description("DecodePos", data, 120.0) == POSITION_DESCRIPTIONS["DecodePos"] + SAMPLE_NOTE

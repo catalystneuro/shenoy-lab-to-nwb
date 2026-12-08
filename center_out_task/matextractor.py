@@ -7,6 +7,15 @@ import numpy as np
 # sample rate of the clock of each Blackrock Cerebus system, in Hz
 CEREBUS_CLOCK_RATE = 30000.0
 
+# what each position series holds; the interface adds to these what it measures in the data
+POSITION_DESCRIPTIONS = dict(
+    Eye="x,y position of the eye in the raw units of the eye tracker. The unit is not known, and the values are not "
+    "centered on the screen.",
+    Cursor="x,y position of the cursor on the screen, in mm.",
+    Hand="x,y,z position of the hand, in mm.",
+    DecodePos="x,y,z position from the rig's online neural decoder, in mm. NaN when the decoder was off.",
+)
+
 
 class MatDataExtractor:
     """
@@ -150,29 +159,28 @@ class MatDataExtractor:
         out_dict = [
             dict(
                 name="Eye",
-                description="x,y position of the eye in the raw units of the eye tracker. The unit is not known, and "
-                "the values are not centered on the screen.",
+                description=POSITION_DESCRIPTIONS["Eye"],
                 data=np.concatenate(self._return_array("eyePos", element=1)),
                 conversion=np.nan,
                 reference_frame="eye tracker coordinates",
             ),
             dict(
                 name="Cursor",
-                description="x,y position of the cursor on the screen, in mm",
+                description=POSITION_DESCRIPTIONS["Cursor"],
                 data=np.concatenate(self._return_array("cursorPos", element=1))[:, :2],
                 conversion=1e-3,
                 reference_frame="screen center",
             ),
             dict(
                 name="Hand",
-                description="x,y,z position of the hand, in mm",
+                description=POSITION_DESCRIPTIONS["Hand"],
                 data=np.concatenate(self._return_array("handPos", element=1)),
                 conversion=1e-3,
                 reference_frame="screen center",
             ),
             dict(
                 name="DecodePos",
-                description="x,y,z position from the rig's online neural decoder, in mm. NaN when the decoder was off.",
+                description=POSITION_DESCRIPTIONS["DecodePos"],
                 data=np.concatenate(self._return_array("decodePos", element=1)),
                 conversion=1e-3,
                 reference_frame="screen center",

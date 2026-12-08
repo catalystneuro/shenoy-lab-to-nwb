@@ -58,3 +58,8 @@ the subject name saved in the mat file.
   saved for every millisecond. A recording file that holds no saved millisecond is placed directly
   after or before the neighboring file of its array, and its description says so.
 - Hand, cursor and target positions are in mm. The unit of eye position is not known.
+- The hand, cursor and eye series are saved every millisecond, but their values change less often, and
+  for part of a session they hold one constant value. The description of each series states what the
+  conversion measures in its data: the constant value, the share of the samples that hold it and its
+  longest stretch, and the interval at which the other values change. A statement is left out for a
+  series whose data do not show it.
