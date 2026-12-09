@@ -1,8 +1,12 @@
+from pathlib import Path
+
 import numpy as np
 from neuroconv import NWBConverter
+from neuroconv.utils import load_dict_from_file
 
 from .centeroutblackrockrecordingdatainterface import ARRAYS, CenterOutBlackrockRecordingInterface
 from .centeroutmatdatainterface import CenterOutMatDataInterface
+from .value_meanings import add_value_meanings
 
 MAX_RECORDING_FILES = 9
 
@@ -120,3 +124,9 @@ class CenterOutNWBConverter(NWBConverter):
     def temporally_align_data_interfaces(self, metadata=None, conversion_options=None):
         for key, fit in self.clock_fits.items():
             self.data_interface_objects[key].set_aligned_timestamps(fit["aligned_timestamps"])
+
+    def add_to_nwbfile(self, nwbfile, metadata, conversion_options=None):
+        super().add_to_nwbfile(nwbfile=nwbfile, metadata=metadata, conversion_options=conversion_options)
+        # the meanings of the categorical trial columns, with HED where a tag fits, as MeaningsTables
+        annotations = load_dict_from_file(Path(__file__).parent / "value_meanings.yaml")
+        add_value_meanings(nwbfile=nwbfile, annotations=annotations)
