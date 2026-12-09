@@ -7,3 +7,4 @@ dependencies:
   - pip:
     - neuroconv @ git+https://github.com/catalystneuro/neuroconv.git@main  # for ExternalResources (HERD) support
     - spikeinterface
+    - ndx-hed>=0.3.0  # HED annotations in the MeaningsTables of the trials

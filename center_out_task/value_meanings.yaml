@@ -1,0 +1,27 @@
+# Meanings of the values of categorical trial columns, with HED (Hierarchical Event Descriptors) where a tag fits.
+# Each HED string was validated against HED 8.4.0 with hedtools.
+# Checked against the files: target_held_time is NaN in exactly the trials with is_successful 0, and in the trials
+# with decode_on true Cursor equals DecodePos shifted by a constant (-70, -200 mm in x, y).
+# is_delay_task is a rig setting that does not say whether the trial had a delay, so it has meanings and no HED.
+hed_schema_version: "8.4.0"
+tables:
+  trials:
+    is_successful:
+      1:
+        meaning: The rig scored the trial as a success
+        hed: Correct-action
+      0:
+        meaning: The rig scored the trial as a failure
+        hed: Incorrect-action
+    decode_on:
+      true:
+        meaning: The cursor followed the neural decoder
+        hed: Condition-variable/Cursor-control, Label/Decoder-control
+      false:
+        meaning: The cursor followed the hand
+        hed: Condition-variable/Cursor-control, Label/Hand-control
+    is_delay_task:
+      true:
+        meaning: The rig's delay-task setting was on
+      false:
+        meaning: The rig's delay-task setting was off
